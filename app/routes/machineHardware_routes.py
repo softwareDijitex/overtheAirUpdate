@@ -252,3 +252,48 @@ async def download_latest_file(
             yield chunk
 
     return StreamingResponse(stream_range(), status_code=206, media_type=media_type, headers=headers)
+
+    @hardware_bp.post("/files/list")
+    async def list_machine_files(
+        mac_address: str = Form(...),
+    ):
+        """
+        Returns all firmware files assigned to a machine.
+        """
+
+        try:
+            # Validate MAC address
+            if not Machine.is_valid_mac_address(mac_address):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid MAC address format"
+                )
+
+            # Find machine
+            machine = Machine.find_by_mac_address(mac_address)
+
+            if not machine:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Machine not found"
+                )
+
+            customer_id = machine["customer_id"]
+            machine_id = machine["id"]
+
+            files = File.get_all_file_metadata(
+                customer_id,
+                machine_id
+            )
+
+            return files
+
+        except HTTPException:
+            raise
+
+        except Exception as ex:
+            print.exception("Failed to retrieve firmware list")
+            raise HTTPException(
+                status_code=500,
+                detail=str(ex)
+            )
