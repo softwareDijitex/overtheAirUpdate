@@ -289,7 +289,14 @@ async def list_machine_files(
                 )
 
             # Find machine
-            machine = Machine.find_by_mac_address(mac_address)
+            customer = Customer.find_by_mac_address(mac_address)
+            if not customer or not customer.get("machines"):
+                raise HTTPException(
+                    status_code=404,
+                    detail="Machine not found for MAC address"
+            )
+
+            machine = customer["machines"][0]
 
             if not machine:
                 raise HTTPException(
