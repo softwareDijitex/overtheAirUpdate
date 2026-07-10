@@ -40,9 +40,8 @@ const Register = () => {
     if (
       !formData.name ||
       !formData.email ||
-      !formData.phone ||
-      !formData.address ||
-      !formData.password
+      !formData.password ||
+      !formData.confirmPassword
     ) {
       setError("Please fill in all required fields");
       return;
@@ -124,7 +123,6 @@ const Register = () => {
                         placeholder="Enter phone number"
                         value={formData.phone}
                         onChange={handleChange}
-                        required
                       />
                     </Form.Group>
                   </Col>
@@ -152,7 +150,6 @@ const Register = () => {
                     placeholder="Enter your address"
                     value={formData.address}
                     onChange={handleChange}
-                    required
                   />
                 </Form.Group>
 
