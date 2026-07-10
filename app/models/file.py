@@ -681,3 +681,49 @@ class File:
 
         except Exception as e:
             raise Exception(f"Failed to get latest file metadata: {e}")
+    
+    @staticmethod
+    def get_all_file_metadata(customer_id, machine_id):
+        """
+        Returns metadata for all files assigned to a machine.
+        """
+        try:
+            db = get_database()
+            if db is None:
+                raise Exception("MongoDB connection not available")
+
+            customer = db.customers.find_one(
+                {"customer_id": customer_id},
+                {"machines": 1},
+            )
+
+            if not customer or "machines" not in customer:
+                return []
+
+            machine = next(
+                (m for m in customer["machines"] if m["id"] == machine_id),
+                None,
+            )
+
+            if not machine:
+                return []
+
+            files = machine.get("files", [])
+
+            return sorted(
+                [
+                    {
+                        "f": f["filename"],
+                        "v": f["version"],
+                        "s": f["file_size"],
+                    }
+                    for f in files
+                ],
+                key=lambda x: (
+                    x["f"],
+                    float(x["v"]) if str(x["v"]).replace(".", "", 1).isdigit() else x["v"],
+                ),
+            )
+
+        except Exception as e:
+            raise Exception(f"Failed to get file metadata: {e}")
