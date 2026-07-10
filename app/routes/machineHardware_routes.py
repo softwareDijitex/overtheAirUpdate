@@ -111,150 +111,169 @@ def prefix_for(customer_id: str, machine_id: str, env: str) -> str:
 async def download_latest_file(
     request: Request,
     mac_address: str = Form(...),
+    file_name: str | None = Form(None),
+    version: str | None = Form(None),
 ):
-    if not Machine.is_valid_mac_address(mac_address):
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid MAC address format"
-        )
-
-    customer = Customer.find_by_mac_address(mac_address)
-
-    if not customer or not customer.get("machines"):
-        raise HTTPException(
-            status_code=404,
-            detail="Machine not found for MAC address"
-        )
-
-    machine = customer["machines"][0]
-
-    latest = File.get_latest_file_metadata(
-            customer["customer_id"],
-            machine["id"]
-    )
-
-    if not latest:
-            print("No latest file metadata found")
+    try:
+        # Validate MAC address    
+        if not Machine.is_valid_mac_address(mac_address):
             raise HTTPException(
-                status_code=404,
-                detail="No file found for this MAC address"
+                status_code=400,
+                detail="Invalid MAC address format"
             )
 
-    blob_name = latest["blob_name"]
+        customer = Customer.find_by_mac_address(mac_address)
 
-    if not blob_name:
-        raise HTTPException(
-            status_code=500,
-            detail="Blob name missing from metadata"
-        )
+        if not customer or not customer.get("machines"):
+            raise HTTPException(
+                status_code=404,
+                detail="Machine not found for MAC address"
+            )
 
-    container = get_container_client()
+        machine = customer["machines"][0]
 
-    bc = container.get_blob_client(blob_name)
-    try:
-        print("Container:", container.container_name)
-        print("Blob:", blob_name)
-        print("Exists:", bc.exists())
+        # Validate optional parameters
+        if (file_name and not version) or (version and not file_name):
+            raise HTTPException(
+                status_code=400,
+                detail="Both file_name and version must be provided together."
+            )
 
-        props = bc.get_blob_properties()
-        print("Properties fetched successfully")
+        customer_id = machine["customer_id"]
+        machine_id = machine["id"]
 
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
+        if file_name and version:
+            latest = File.get_latest_file_metadata(
+                customer_id,
+                machine_id,
+                file_name,
+                version
+            )
+        else:
+            latest = File.get_latest_file_metadata(
+                customer_id,
+                machine_id
+            )
 
-        print("Exception type:", type(e))
-        print("Exception:", repr(e))
+        if not latest:
+            if file_name:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"File '{file_name}' with version '{version}' not found."
+                )
+            else:
+                raise HTTPException(
+                    status_code=404,
+                    detail="No firmware found for this machine."
+                )
 
-        raise
-    # except ResourceNotFoundError as e:
-    #     print(f"Blob not found: {blob_name}")
-    #     raise HTTPException(
-    #         status_code=404,
-    #         detail=f"Blob not found: {blob_name}"
-    #     )
-    # except Exception:
-    #     raise HTTPException(
-    #         status_code=500,
-    #         detail="Failed to fetch blob properties"
-    #     )
+        blob_name = latest["blob_name"]
 
-    total = int(props.size)
-    filename = latest.get("filename") or blob_name.rsplit("/", 1)[-1]
-    media_type = props.content_settings.content_type or guess_media_type(filename)
+        if not blob_name:
+            raise HTTPException(
+                status_code=500,
+                detail="Blob name missing from metadata"
+            )
 
-    range_header = request.headers.get("range") or request.headers.get("Range")
-    if not range_header:
-        # Full download
-        downloader = bc.download_blob()
+        container = get_container_client()
+
+        bc = container.get_blob_client(blob_name)
+        try:
+            props = bc.get_blob_properties()
+
+        except ResourceNotFoundError as e:
+            print(f"Blob not found: {blob_name}")
+            raise HTTPException(
+                status_code=404,
+                detail=f"Blob not found: {blob_name}"
+            )
+        except Exception:
+            raise HTTPException(
+                status_code=500,
+                detail="Failed to fetch blob properties"
+            )
+
+        total = int(props.size)
+        filename = latest.get("filename") or blob_name.rsplit("/", 1)[-1]
+        media_type = props.content_settings.content_type or guess_media_type(filename)
+
+        range_header = request.headers.get("range") or request.headers.get("Range")
+        if not range_header:
+            # Full download
+            downloader = bc.download_blob()
+            headers = {
+                "Accept-Ranges": "bytes",
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Content-Length": str(total),
+                "ETag": props.etag,
+                "Last-Modified": props.last_modified.strftime("%a, %d %b %Y %H:%M:%S GMT"),
+            }
+
+            def stream():
+                for chunk in downloader.chunks():
+                    yield chunk
+
+            return StreamingResponse(stream(), media_type=media_type, headers=headers)
+
+        ranges = parse_range_header_parts(range_header, total)
+        if len(ranges) > 1:
+            boundary = f"hardware-download-{uuid.uuid4().hex}"
+            headers = {
+                "Accept-Ranges": "bytes",
+                "ETag": props.etag,
+                "Last-Modified": props.last_modified.strftime("%a, %d %b %Y %H:%M:%S GMT"),
+            }
+
+            def stream_multipart_ranges():
+                for start, end in ranges:
+                    length = end - start + 1
+                    part_header = (
+                        f"--{boundary}\r\n"
+                        f"Content-Type: {media_type}\r\n"
+                        f"Content-Range: bytes {start}-{end}/{total}\r\n"
+                        "\r\n"
+                    )
+                    yield part_header.encode("ascii")
+                    downloader = bc.download_blob(offset=start, length=length)
+                    for chunk in downloader.chunks():
+                        yield chunk
+                    yield b"\r\n"
+                yield f"--{boundary}--\r\n".encode("ascii")
+
+            return StreamingResponse(
+                stream_multipart_ranges(),
+                status_code=206,
+                media_type=f"multipart/byteranges; boundary={boundary}",
+                headers=headers,
+            )
+
+        start, end = ranges[0]
+
+        length = end - start + 1
+
+        downloader = bc.download_blob(offset=start, length=length)
         headers = {
+            "Content-Range": f"bytes {start}-{end}/{total}",
             "Accept-Ranges": "bytes",
+            "Content-Length": str(length),
             "Content-Disposition": f'attachment; filename="{filename}"',
-            "Content-Length": str(total),
             "ETag": props.etag,
             "Last-Modified": props.last_modified.strftime("%a, %d %b %Y %H:%M:%S GMT"),
         }
 
-        def stream():
+        def stream_range():
             for chunk in downloader.chunks():
                 yield chunk
 
-        return StreamingResponse(stream(), media_type=media_type, headers=headers)
+        return StreamingResponse(stream_range(), status_code=206, media_type=media_type, headers=headers)
+    except HTTPException:
+        raise
+    except Exception as ex:
+        print.exception("Failed to download firmware")
+        raise HTTPException(status_code=500, detail=str(ex))
 
-    ranges = parse_range_header_parts(range_header, total)
-    if len(ranges) > 1:
-        boundary = f"hardware-download-{uuid.uuid4().hex}"
-        headers = {
-            "Accept-Ranges": "bytes",
-            "ETag": props.etag,
-            "Last-Modified": props.last_modified.strftime("%a, %d %b %Y %H:%M:%S GMT"),
-        }
-
-        def stream_multipart_ranges():
-            for start, end in ranges:
-                length = end - start + 1
-                part_header = (
-                    f"--{boundary}\r\n"
-                    f"Content-Type: {media_type}\r\n"
-                    f"Content-Range: bytes {start}-{end}/{total}\r\n"
-                    "\r\n"
-                )
-                yield part_header.encode("ascii")
-                downloader = bc.download_blob(offset=start, length=length)
-                for chunk in downloader.chunks():
-                    yield chunk
-                yield b"\r\n"
-            yield f"--{boundary}--\r\n".encode("ascii")
-
-        return StreamingResponse(
-            stream_multipart_ranges(),
-            status_code=206,
-            media_type=f"multipart/byteranges; boundary={boundary}",
-            headers=headers,
-        )
-
-    start, end = ranges[0]
-
-    length = end - start + 1
-
-    downloader = bc.download_blob(offset=start, length=length)
-    headers = {
-        "Content-Range": f"bytes {start}-{end}/{total}",
-        "Accept-Ranges": "bytes",
-        "Content-Length": str(length),
-        "Content-Disposition": f'attachment; filename="{filename}"',
-        "ETag": props.etag,
-        "Last-Modified": props.last_modified.strftime("%a, %d %b %Y %H:%M:%S GMT"),
-    }
-
-    def stream_range():
-        for chunk in downloader.chunks():
-            yield chunk
-
-    return StreamingResponse(stream_range(), status_code=206, media_type=media_type, headers=headers)
-
-    @hardware_bp.post("/files/list")
-    async def list_machine_files(
+@hardware_bp.post("/files/list")
+async def list_machine_files(
         mac_address: str = Form(...),
     ):
         """
@@ -297,3 +316,4 @@ async def download_latest_file(
                 status_code=500,
                 detail=str(ex)
             )
+    

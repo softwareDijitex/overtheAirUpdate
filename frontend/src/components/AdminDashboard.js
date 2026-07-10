@@ -132,7 +132,7 @@ const AdminDashboard = () => {
     const file = e.target.files[0];
     if (file) {
       if (file.size > 7 * 1024 * 1024) {
-        // 2MB limit
+        // 7MB limit
         setError("File size must be less than 7MB");
         setSelectedFile(null);
         return;

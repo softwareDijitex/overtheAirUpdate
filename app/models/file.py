@@ -631,7 +631,8 @@ class File:
             raise Exception(f"Failed to delete all versions: {str(e)}")
     
     @staticmethod
-    def get_latest_file_metadata(customer_id, machine_id):  
+    def get_latest_file_metadata(customer_id, machine_id, filename=None,
+    version=None):  
         """Get metadata for the latest uploaded file for a machine."""
         try:
             db = get_database()
@@ -659,6 +660,18 @@ class File:
             if not files:
                 return None
 
+             # Return a specific file if filename and version are supplied
+            if filename is not None and version is not None:
+                return next(
+                    (
+                        f for f in files
+                        if f.get("filename") == filename
+                        and f.get("version") == version
+                    ),
+                    None,
+                )
+                
+            # Otherwise return the latest uploaded file
             latest = max(
                 files,
                 key=lambda f: f.get("uploaded_at") or datetime.min
